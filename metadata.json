@@ -1,0 +1,5 @@
+{
+  "name": "GenCards",
+  "description": "An AI-powered language learning flashcard app that generates personalized study decks using Gemini.",
+  "requestFramePermissions": []
+}
