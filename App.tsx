@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { AppState, Flashcard, DeckConfig } from './types';
 import { LANGUAGES, CEFR_LEVELS } from './constants';
@@ -62,12 +61,25 @@ const LogoIcon = ({ size = "md" }: { size?: "sm" | "md" | "lg" }) => {
       {/* Top Card */}
       <div className="absolute top-0 left-0 w-4/5 h-4/5 indigo-gradient rounded-[15%] shadow-xl border border-white/20 flex items-center justify-center overflow-hidden">
         <span className={`font-black text-white ${textSizes[size]} tracking-tighter`}>GC</span>
-        {/* Sparkle representing AI */}
-        <div className="absolute bottom-[10%] right-[10%] text-yellow-300 animate-pulse">
-          <svg className="w-1/3 h-1/3" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 2L14.85 9.15L22 12L14.85 14.85L12 22L9.15 14.85L2 12L9.15 9.15L12 2Z" />
-          </svg>
-        </div>
+      </div>
+    </div>
+  );
+};
+
+const Tooltip: React.FC<{ text: string; position?: 'left' | 'right' | 'bottom' | 'top'; className?: string }> = ({ text, position = 'bottom', className = '' }) => {
+  const posClasses = {
+    bottom: "top-full mt-2 left-1/2 -translate-x-1/2",
+    top: "bottom-full mb-2 left-1/2 -translate-x-1/2",
+    left: "right-full mr-3 top-1/2 -translate-y-1/2",
+    right: "left-full ml-3 top-1/2 -translate-y-1/2"
+  };
+
+  return (
+    <div className={`absolute ${posClasses[position]} ${className} hidden group-hover:flex md:group-hover:flex z-[110] pointer-events-none whitespace-nowrap animate-in fade-in zoom-in-95 duration-200`}>
+      <div className="px-2 py-1 md:px-3 md:py-1.5 rounded-lg glass border border-white/40 dark:border-white/10 shadow-2xl">
+        <span className="text-[9px] md:text-[10px] font-black uppercase tracking-[0.15em] text-indigo-950 dark:text-white leading-none">
+          {text}
+        </span>
       </div>
     </div>
   );
@@ -78,6 +90,10 @@ const App: React.FC = () => {
   const [isDarkMode, setIsDarkMode] = useState(() => {
     return localStorage.getItem('theme') === 'dark' || 
            (!localStorage.getItem('theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  });
+  const [isAudioEnabled, setIsAudioEnabled] = useState(() => {
+    const saved = localStorage.getItem('audioEnabled');
+    return saved === null ? true : saved === 'true';
   });
   const [deckConfig, setDeckConfig] = useState<DeckConfig>({
     sourceLanguage: 'English',
@@ -105,6 +121,11 @@ const App: React.FC = () => {
     }
   }, [isDarkMode]);
 
+  // Audio Setting Sync
+  useEffect(() => {
+    localStorage.setItem('audioEnabled', String(isAudioEnabled));
+  }, [isAudioEnabled]);
+
   // Audio refs
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioCacheRef = useRef<Map<string, AudioBuffer>>(new Map());
@@ -123,6 +144,8 @@ const App: React.FC = () => {
   }, []);
 
   const getAudioBuffer = async (card: Flashcard, flipped: boolean): Promise<AudioBuffer | null> => {
+    if (!isAudioEnabled) return null;
+    
     const cacheKey = `${card.id}-${flipped}`;
     if (audioCacheRef.current.has(cacheKey)) {
       return audioCacheRef.current.get(cacheKey)!;
@@ -158,6 +181,7 @@ const App: React.FC = () => {
   };
 
   const prefetchAdjacentCards = useCallback((index: number) => {
+    if (!isAudioEnabled) return;
     const targets = [
       { card: cards[index], flipped: false },
       { card: cards[index], flipped: true },
@@ -173,10 +197,10 @@ const App: React.FC = () => {
         getAudioBuffer(card, flipped);
       }
     });
-  }, [cards]);
+  }, [cards, isAudioEnabled]);
 
   const playSpeech = async () => {
-    if (state !== AppState.STUDYING || !cards[currentIndex]) return;
+    if (state !== AppState.STUDYING || !cards[currentIndex] || !isAudioEnabled) return;
     
     const ctx = initAudio();
     const currentCard = cards[currentIndex];
@@ -207,12 +231,12 @@ const App: React.FC = () => {
     if (state === AppState.STUDYING) {
       playSpeech();
     }
-  }, [currentIndex, isFlipped, state]);
+  }, [currentIndex, isFlipped, state, isAudioEnabled]);
 
   const handleStartStudy = async (e: React.FormEvent) => {
     e.preventDefault();
     if (languagesMatch) return;
-    initAudio(); 
+    if (isAudioEnabled) initAudio(); 
     setState(AppState.GENERATING);
     setError(null);
     setCardResults({});
@@ -280,34 +304,59 @@ const App: React.FC = () => {
 
       {/* Floating Controls */}
       <div className="fixed top-6 right-6 z-[100] flex gap-2">
-        <button 
-          onClick={() => setIsDarkMode(!isDarkMode)}
-          className="w-10 h-10 rounded-xl glass flex items-center justify-center text-indigo-900 dark:text-indigo-100 hover:scale-105 active:scale-90 transition-all border border-white/40 dark:border-white/10 shadow-lg"
-          aria-label="Toggle dark mode"
-        >
-          {isDarkMode ? (
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
-            </svg>
-          ) : (
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
-            </svg>
-          )}
-        </button>
+        <div className="relative group">
+          <button 
+            onClick={() => setIsAudioEnabled(!isAudioEnabled)}
+            className={`w-10 h-10 rounded-xl glass flex items-center justify-center transition-all border border-white/40 dark:border-white/10 shadow-lg ${isAudioEnabled ? 'text-indigo-600 dark:text-indigo-300' : 'text-slate-400 dark:text-slate-600'}`}
+            aria-label={isAudioEnabled ? "Disable audio" : "Enable audio"}
+          >
+            {isAudioEnabled ? (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+              </svg>
+            ) : (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z M17 7l-10 10 M7 7l10 10" />
+              </svg>
+            )}
+          </button>
+          <Tooltip text="Toggle Audio" />
+        </div>
+
+        <div className="relative group">
+          <button 
+            onClick={() => setIsDarkMode(!isDarkMode)}
+            className="w-10 h-10 rounded-xl glass flex items-center justify-center text-indigo-900 dark:text-indigo-100 hover:scale-105 active:scale-90 transition-all border border-white/40 dark:border-white/10 shadow-lg"
+            aria-label="Toggle dark mode"
+          >
+            {isDarkMode ? (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+              </svg>
+            ) : (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+              </svg>
+            )}
+          </button>
+          <Tooltip text="Theme" />
+        </div>
       </div>
 
       {state !== AppState.HOME && (
         <div className="fixed top-6 left-6 z-[100]">
-           <button 
-            onClick={restart}
-            className="w-10 h-10 rounded-xl glass flex items-center justify-center text-indigo-900 dark:text-indigo-100 hover:scale-105 active:scale-90 transition-all border border-white/40 dark:border-white/10 shadow-lg"
-            aria-label="Back to home"
-          >
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-            </svg>
-          </button>
+          <div className="relative group">
+            <button 
+              onClick={restart}
+              className="w-10 h-10 rounded-xl glass flex items-center justify-center text-indigo-900 dark:text-indigo-100 hover:scale-105 active:scale-90 transition-all border border-white/40 dark:border-white/10 shadow-lg"
+              aria-label="Back to home"
+            >
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+              </svg>
+            </button>
+            <Tooltip text="Return Home" position="bottom" />
+          </div>
         </div>
       )}
 
@@ -320,7 +369,10 @@ const App: React.FC = () => {
                 <span className="text-4xl md:text-6xl font-black text-indigo-950 dark:text-white tracking-tighter leading-none">GenCards</span>
               </div>
               <h1 className="text-xl md:text-2xl font-bold text-indigo-900/40 dark:text-white/40 tracking-tight">
-                Finally learn the language.
+                Finally learn the <span className="text-indigo-600 dark:text-indigo-300 font-extrabold relative inline-block">
+                  language
+                  <span className="absolute bottom-1 left-0 w-full h-1 bg-indigo-500/20 dark:bg-indigo-400/30 -z-10 rounded-full"></span>
+                </span>
               </h1>
             </div>
 
@@ -427,7 +479,7 @@ const App: React.FC = () => {
                   disabled={languagesMatch}
                   className="rounded-2xl h-14 text-base font-black indigo-gradient shadow-2xl shadow-indigo-300 dark:shadow-none active:scale-95 transition-all disabled:grayscale disabled:opacity-50"
                 >
-                  Generate AI Deck
+                  Generate Flashcards
                 </Button>
               </div>
             </form>
@@ -467,15 +519,21 @@ const App: React.FC = () => {
 
             <div className="flex-1 flex flex-col items-center justify-center py-6 animate-in slide-in-from-right-4 duration-500 relative px-4">
               {/* Replay Audio Button */}
-              <button 
-                onClick={playSpeech}
-                className="absolute top-4 right-4 z-20 w-12 h-12 rounded-full glass border border-white/40 dark:border-white/10 flex items-center justify-center text-indigo-600 dark:text-indigo-300 hover:scale-110 active:scale-90 transition-all shadow-lg"
-                title="Replay Audio"
-              >
-                <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
-                </svg>
-              </button>
+              {isAudioEnabled && (
+                <div className="absolute top-4 right-4 z-20 group">
+                  <button 
+                    onClick={playSpeech}
+                    className="w-12 h-12 rounded-full glass border border-white/40 dark:border-white/10 flex items-center justify-center text-indigo-600 dark:text-indigo-300 hover:scale-110 active:scale-90 transition-all shadow-lg"
+                    title="Replay Audio"
+                  >
+                    <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                    </svg>
+                  </button>
+                  {/* Positioned correctly for mobile: top-full mt-2 ensures it doesn't push left into screen edge */}
+                  <Tooltip text="Hear Native Phrase" position="bottom" className="md:position-left md:-left-full md:mr-3 md:top-1/2 md:-translate-y-1/2 md:translate-x-0" />
+                </div>
+              )}
 
               <div className="w-full max-w-sm h-full max-h-[460px]">
                 <FlashcardItem 
