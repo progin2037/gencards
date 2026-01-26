@@ -1,7 +1,8 @@
+
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { AppState, Flashcard, DeckConfig } from './types';
+import { AppState, Flashcard, DeckConfig, StudyMode, EvaluationResult } from './types';
 import { LANGUAGES, CEFR_LEVELS } from './constants';
-import { generateFlashcards, generateSpeech } from './geminiService';
+import { generateFlashcards, generateSpeech, evaluateAnswer } from './geminiService';
 import { Button } from './components/Button';
 import { FlashcardItem } from './components/FlashcardItem';
 
@@ -100,13 +101,22 @@ const App: React.FC = () => {
     targetLanguage: 'Spanish',
     topic: '',
     cardCount: 5,
-    cefrLevel: 'A1'
+    cefrLevel: 'A1',
+    studyMode: StudyMode.TAP,
+    maxAttempts: 5
   });
   const [cards, setCards] = useState<Flashcard[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cardResults, setCardResults] = useState<Record<string, boolean>>({});
+  
+  // Write mode state
+  const [userInput, setUserInput] = useState('');
+  const [isValidating, setIsValidating] = useState(false);
+  const [validationFeedback, setValidationFeedback] = useState<EvaluationResult | null>(null);
+  const [attemptsCount, setAttemptsCount] = useState(0);
+  const [revealed, setRevealed] = useState(false);
 
   const languagesMatch = deckConfig.sourceLanguage === deckConfig.targetLanguage;
 
@@ -245,6 +255,10 @@ const App: React.FC = () => {
       setCards(generatedCards);
       setCurrentIndex(0);
       setIsFlipped(false);
+      setUserInput('');
+      setValidationFeedback(null);
+      setAttemptsCount(0);
+      setRevealed(false);
       setState(AppState.STUDYING);
     } catch (err: any) {
       setError(err.message || 'Something went wrong while generating the deck.');
@@ -255,6 +269,10 @@ const App: React.FC = () => {
   const nextCard = () => {
     if (currentIndex < cards.length - 1) {
       setIsFlipped(false);
+      setUserInput('');
+      setValidationFeedback(null);
+      setAttemptsCount(0);
+      setRevealed(false);
       setTimeout(() => setCurrentIndex(prev => prev + 1), 50);
     } else {
       setState(AppState.SUMMARY);
@@ -264,6 +282,10 @@ const App: React.FC = () => {
   const prevCard = () => {
     if (currentIndex > 0) {
       setIsFlipped(false);
+      setUserInput('');
+      setValidationFeedback(null);
+      setAttemptsCount(0);
+      setRevealed(false);
       setTimeout(() => setCurrentIndex(prev => prev - 1), 50);
     }
   };
@@ -272,6 +294,37 @@ const App: React.FC = () => {
     const cardId = cards[currentIndex].id;
     setCardResults(prev => ({ ...prev, [cardId]: knew }));
     nextCard();
+  };
+
+  const handleCheckAnswer = async () => {
+    // Return early if:
+    // 1. Empty input
+    // 2. Already validating
+    // 3. Answer revealed via max attempts
+    // 4. Answer already accepted (preventing re-assessing)
+    if (!userInput.trim() || isValidating || revealed || (validationFeedback && validationFeedback.status !== 'incorrect')) return;
+    
+    setIsValidating(true);
+    try {
+      const result = await evaluateAnswer(
+        cards[currentIndex].term, 
+        userInput, 
+        deckConfig.targetLanguage,
+        deckConfig.sourceLanguage
+      );
+      setValidationFeedback(result);
+      
+      const newAttempts = attemptsCount + 1;
+      setAttemptsCount(newAttempts);
+
+      if (result.status === 'incorrect' && newAttempts >= deckConfig.maxAttempts) {
+        setRevealed(true);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsValidating(false);
+    }
   };
 
   const restart = () => {
@@ -284,6 +337,10 @@ const App: React.FC = () => {
     setCardResults({});
     setCurrentIndex(0);
     setError(null);
+    setUserInput('');
+    setValidationFeedback(null);
+    setAttemptsCount(0);
+    setRevealed(false);
     audioCacheRef.current.clear();
     prefetchQueueRef.current.clear();
   };
@@ -362,8 +419,8 @@ const App: React.FC = () => {
 
       <main className="relative flex-1 flex flex-col overflow-hidden z-10 px-4">
         {state === AppState.HOME && (
-          <div className="h-full flex flex-col items-center justify-center animate-in fade-in zoom-in-95 py-2">
-            <div className="w-full max-w-md text-center mb-10 px-4 flex flex-col items-center gap-4">
+          <div className="h-full flex flex-col items-center justify-center animate-in fade-in zoom-in-95 py-2 overflow-y-auto">
+            <div className="w-full max-md text-center mb-8 px-4 flex flex-col items-center gap-4">
               <div className="flex items-center gap-4 md:gap-6 hover:scale-105 transition-transform duration-700 cursor-default">
                 <LogoIcon size="lg" />
                 <span className="text-4xl md:text-6xl font-black text-indigo-950 dark:text-white tracking-tighter leading-none">GenCards</span>
@@ -392,7 +449,7 @@ const App: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={handleStartStudy} className="w-full max-w-md space-y-6">
+            <form onSubmit={handleStartStudy} className="w-full max-w-md space-y-6 pb-8">
               <div className="glass p-5 rounded-[2rem] shadow-[0_15px_50px_rgba(30,27,75,0.08)] space-y-5 border border-white/50 dark:border-white/10">
                 <div className="flex items-center gap-3">
                   <div className="flex-1 space-y-1">
@@ -449,6 +506,40 @@ const App: React.FC = () => {
                 </div>
 
                 <div className="space-y-1">
+                  <label className="text-[10px] font-black text-indigo-300 dark:text-indigo-300 uppercase tracking-widest px-1">Study Mode</label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setDeckConfig(prev => ({ ...prev, studyMode: StudyMode.TAP }))}
+                      className={`flex items-center justify-center gap-2 py-3 rounded-xl border transition-all duration-300 ${
+                        deckConfig.studyMode === StudyMode.TAP 
+                        ? 'bg-indigo-100 dark:bg-indigo-900 border-indigo-400 text-indigo-950 dark:text-white' 
+                        : 'bg-white dark:bg-slate-900 border-indigo-50 dark:border-indigo-800 text-indigo-300'
+                      }`}
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M7 11.5V14m0-2.5v-6a1.5 1.5 0 113 0m-3 6a1.5 1.5 0 00-3 0v2a7.5 7.5 0 0015 0v-5a1.5 1.5 0 00-3 0m-6-3V11m0-5.5v-1a1.5 1.5 0 013 0v1m0 0V11m0-5.5a1.5 1.5 0 013 0v3.322" />
+                      </svg>
+                      <span className="text-xs font-black uppercase tracking-widest">Tap</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeckConfig(prev => ({ ...prev, studyMode: StudyMode.WRITE }))}
+                      className={`flex items-center justify-center gap-2 py-3 rounded-xl border transition-all duration-300 ${
+                        deckConfig.studyMode === StudyMode.WRITE 
+                        ? 'bg-indigo-100 dark:bg-indigo-900 border-indigo-400 text-indigo-950 dark:text-white' 
+                        : 'bg-white dark:bg-slate-900 border-indigo-50 dark:border-indigo-800 text-indigo-300'
+                      }`}
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                      </svg>
+                      <span className="text-xs font-black uppercase tracking-widest">Write</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
                   <label className="text-[10px] font-black text-indigo-300 dark:text-indigo-300 uppercase tracking-widest px-1">Custom Focus</label>
                   <input 
                     type="text"
@@ -471,6 +562,21 @@ const App: React.FC = () => {
                     className="w-full h-1.5 bg-indigo-50 dark:bg-indigo-950 rounded-lg appearance-none cursor-pointer accent-indigo-600 dark:accent-indigo-400"
                   />
                 </div>
+                
+                {deckConfig.studyMode === StudyMode.WRITE && (
+                  <div className="space-y-2 pt-2 border-t border-indigo-50 dark:border-white/10 animate-in fade-in slide-in-from-top-1">
+                    <div className="flex items-center justify-between px-1">
+                      <label className="text-[10px] font-black text-indigo-300 dark:text-indigo-300 uppercase tracking-widest">Max Incorrect Attempts</label>
+                      <span className="text-[11px] font-black text-indigo-900 dark:text-indigo-100">{deckConfig.maxAttempts}</span>
+                    </div>
+                    <input 
+                      type="range" min="1" max="10" step="1"
+                      value={deckConfig.maxAttempts}
+                      onChange={(e) => setDeckConfig(prev => ({ ...prev, maxAttempts: parseInt(e.target.value) }))}
+                      className="w-full h-1.5 bg-indigo-50 dark:bg-indigo-950 rounded-lg appearance-none cursor-pointer accent-indigo-600 dark:accent-indigo-400"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="pt-2">
@@ -530,7 +636,6 @@ const App: React.FC = () => {
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
                     </svg>
                   </button>
-                  {/* Positioned correctly for mobile: top-full mt-2 ensures it doesn't push left into screen edge */}
                   <Tooltip text="Hear Native Phrase" position="bottom" className="md:position-left md:-left-full md:mr-3 md:top-1/2 md:-translate-y-1/2 md:translate-x-0" />
                 </div>
               )}
@@ -540,13 +645,22 @@ const App: React.FC = () => {
                   card={cards[currentIndex]} 
                   isFlipped={isFlipped} 
                   onFlip={() => setIsFlipped(!isFlipped)} 
+                  studyMode={deckConfig.studyMode}
+                  userInput={userInput}
+                  setUserInput={setUserInput}
+                  validationFeedback={validationFeedback}
+                  isValidating={isValidating}
+                  attemptsCount={attemptsCount}
+                  maxAttempts={deckConfig.maxAttempts}
+                  revealed={revealed}
+                  onCheck={handleCheckAnswer}
                 />
               </div>
             </div>
 
             <div className="flex-none pb-8 flex items-center gap-4 px-4">
               <button 
-                onClick={prevCard} disabled={currentIndex === 0}
+                onClick={prevCard} disabled={currentIndex === 0 || isValidating}
                 className="flex-none w-14 h-14 bg-white dark:bg-indigo-950 rounded-2xl shadow-lg text-indigo-300 dark:text-indigo-500 hover:text-indigo-600 dark:hover:text-indigo-300 disabled:opacity-20 active:scale-90 border border-indigo-50 dark:border-indigo-800 transition-all flex items-center justify-center"
               >
                 <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -555,37 +669,69 @@ const App: React.FC = () => {
               </button>
               
               {isFlipped ? (
-                <div className="flex-1 flex gap-4 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                deckConfig.studyMode === StudyMode.WRITE ? (
                   <button 
-                    onClick={() => handleFeedback(false)}
-                    className="flex-1 h-14 bg-white dark:bg-slate-900/50 text-red-500 dark:text-red-400 rounded-2xl shadow-xl border border-red-100 dark:border-red-900/30 font-black text-sm flex items-center justify-center gap-2 active:scale-95 hover:bg-red-50 dark:hover:bg-red-900/20 transition-all"
+                    onClick={() => handleFeedback(validationFeedback?.status !== 'incorrect')}
+                    className="flex-1 h-14 indigo-gradient rounded-2xl shadow-xl text-white font-black tracking-tight active:scale-95 text-base hover:brightness-110 transition-all flex items-center justify-center gap-2"
                   >
-                    <div className="w-8 h-8 rounded-full bg-red-500/10 flex items-center justify-center">
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </div>
-                    Forgot
+                    Next Card
+                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                    </svg>
                   </button>
-                  <button 
-                    onClick={() => handleFeedback(true)}
-                    className="flex-1 h-14 bg-white dark:bg-slate-900/50 text-emerald-600 dark:text-emerald-400 rounded-2xl shadow-xl border border-emerald-100 dark:border-emerald-900/30 font-black text-sm flex items-center justify-center gap-2 active:scale-95 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-all"
-                  >
-                    <div className="w-8 h-8 rounded-full bg-emerald-500/10 flex items-center justify-center">
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
-                      </svg>
-                    </div>
-                    Got it
-                  </button>
-                </div>
+                ) : (
+                  <div className="flex-1 flex gap-4 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                    <button 
+                      onClick={() => handleFeedback(false)}
+                      className="flex-1 h-14 bg-white dark:bg-slate-900/50 text-red-500 dark:text-red-400 rounded-2xl shadow-xl border border-red-100 dark:border-red-900/30 font-black text-sm flex items-center justify-center gap-2 active:scale-95 hover:bg-red-50 dark:hover:bg-red-900/20 transition-all"
+                    >
+                      <div className="w-8 h-8 rounded-full bg-red-500/10 flex items-center justify-center">
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </div>
+                      Forgot
+                    </button>
+                    <button 
+                      onClick={() => handleFeedback(true)}
+                      className="flex-1 h-14 bg-white dark:bg-slate-900/50 text-emerald-600 dark:text-emerald-400 rounded-2xl shadow-xl border border-emerald-100 dark:border-emerald-900/30 font-black text-sm flex items-center justify-center gap-2 active:scale-95 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-all"
+                    >
+                      <div className="w-8 h-8 rounded-full bg-emerald-500/10 flex items-center justify-center">
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                        </svg>
+                      </div>
+                      Got it
+                    </button>
+                  </div>
+                )
               ) : (
-                <button 
-                  onClick={() => setIsFlipped(true)}
-                  className="flex-1 h-14 indigo-gradient rounded-2xl shadow-xl text-white font-black tracking-tight active:scale-95 text-base hover:brightness-110 transition-all"
-                >
-                  Reveal Target
-                </button>
+                <>
+                  {deckConfig.studyMode === StudyMode.WRITE && !revealed && !(validationFeedback && validationFeedback.status !== 'incorrect') ? (
+                    <button 
+                      onClick={handleCheckAnswer}
+                      disabled={!userInput.trim() || isValidating}
+                      className="flex-1 h-14 indigo-gradient rounded-2xl shadow-xl text-white font-black tracking-tight active:scale-95 text-base hover:brightness-110 transition-all disabled:grayscale disabled:opacity-50 flex items-center justify-center gap-2"
+                    >
+                      {isValidating ? (
+                        <>
+                          <svg className="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
+                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                          </svg>
+                          Assessing...
+                        </>
+                      ) : 'Check Answer'}
+                    </button>
+                  ) : (
+                    <button 
+                      onClick={() => setIsFlipped(true)}
+                      className="flex-1 h-14 indigo-gradient rounded-2xl shadow-xl text-white font-black tracking-tight active:scale-95 text-base hover:brightness-110 transition-all"
+                    >
+                      {revealed || (validationFeedback && validationFeedback.status !== 'incorrect') ? 'Reveal Back' : 'Reveal Target'}
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -633,6 +779,10 @@ const App: React.FC = () => {
                 setCurrentIndex(0);
                 setIsFlipped(false);
                 setCardResults({});
+                setUserInput('');
+                setValidationFeedback(null);
+                setAttemptsCount(0);
+                setRevealed(false);
                 setState(AppState.STUDYING);
               }}>
                 Practice Deck Again
